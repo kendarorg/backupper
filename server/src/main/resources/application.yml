@@ -1,0 +1,31 @@
+server:
+  port: ${KBACKUP_HTTP_PORT:8080}
+  servlet:
+    session:
+      timeout: 12h
+      cookie:
+        http-only: true
+        same-site: lax
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/kbackup?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SPRING_DATASOURCE_USERNAME:kbackup}
+    password: ${SPRING_DATASOURCE_PASSWORD:kbackup}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+  jackson:
+    default-property-inclusion: always
+  main:
+    banner-mode: "off"
+kbackup:
+  tcp-port: ${KBACKUP_TCP_PORT:8765}
+  storage-root: ${KBACKUP_STORAGE_ROOT:/storage}
+  backup-self-dir: ${KBACKUP_SELF_BACKUP_DIR:/backup-self}
+  settings-dir: ${KBACKUP_SETTINGS_DIR:/config}
+  downloads-dir: ${KBACKUP_DOWNLOADS_DIR:/downloads}
+  log-dir: ${KBACKUP_LOG_DIR:./logs}
+  admin-password: ${KBACKUP_ADMIN_PASSWORD:}
+  mysqldump-command: ${KBACKUP_MYSQLDUMP:mysqldump}
+  login-fail-delay-ms: 1000

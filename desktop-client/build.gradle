@@ -1,0 +1,56 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+dependencies {
+    implementation project(':common')
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+application {
+    mainClass = 'kbackup.desktop.Main'
+}
+
+// ---- Packaging (best effort, not part of `build`) ----
+// ./gradlew :desktop-client:jpackageImage   -> build/jpackage/KBackup (app image with bundled trimmed JRE, for the current OS)
+// ./gradlew :desktop-client:jpackageInstaller -> native installer (deb/rpm, msi/exe, dmg/pkg; needs OS tooling)
+// Both must be run on the target OS. See packaging/README.txt.
+tasks.register('stageDist', Copy) {
+    dependsOn jar
+    from jar
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('jpackage-input')
+}
+
+def jpackageCommon = { String type ->
+    def input = layout.buildDirectory.dir('jpackage-input').get().asFile
+    def out = layout.buildDirectory.dir('jpackage').get().asFile
+    def cmd = ['jpackage', '--type', type, '--name', 'KBackup', '--app-version', project.version.toString(),
+               '--input', input.path, '--main-jar', "desktop-client-${project.version}.jar".toString(),
+               '--main-class', 'kbackup.desktop.Main', '--dest', out.path,
+               '--java-options', '-Xmx256m', '--add-modules', 'java.base,jdk.httpserver,java.logging']
+    return cmd
+}
+
+tasks.register('jpackageImage', Exec) {
+    group = 'distribution'
+    description = 'jpackage app image with a bundled trimmed JRE for the current OS (best effort)'
+    dependsOn stageDist
+    doFirst { delete layout.buildDirectory.dir('jpackage').get().asFile }
+    commandLine jpackageCommon('app-image')
+}
+
+tasks.register('jpackageInstaller', Exec) {
+    group = 'distribution'
+    description = 'jpackage native installer for the current OS (best effort)'
+    dependsOn stageDist
+    commandLine jpackageCommon(Platform_installerType())
+}
+
+static String Platform_installerType() {
+    def os = System.getProperty('os.name').toLowerCase()
+    return os.contains('win') ? 'msi' : os.contains('mac') ? 'dmg' : 'deb'
+}

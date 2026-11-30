@@ -1,0 +1,9 @@
+rootProject.name = 'backupper'
+
+include 'common', 'server', 'desktop-client'
+
+// android-client needs the Android SDK; include only when available (or -PincludeAndroid=true)
+def androidHome = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+if (androidHome || settings.hasProperty('includeAndroid')) {
+    include 'android-client'
+}

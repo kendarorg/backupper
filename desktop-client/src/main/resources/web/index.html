@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KBackup Desktop</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>KBackup</h1>
+    <nav>
+      <a v-for="t in tabs" :key="t" :class="{active: tab===t}" @click="tab=t">{{ t }}</a>
+    </nav>
+    <span class="dev">{{ state.user || 'not logged in' }} @ {{ state.serverHost }}:{{ state.serverPort }} &middot; {{ state.deviceId }}</span>
+  </header>
+  <div v-if="msg" :class="['toast', msgErr ? 'err' : 'ok']" @click="msg=''">{{ msg }}</div>
+
+  <!-- pending confirmations -->
+  <template v-for="r in state.active" :key="'q'+r.id">
+    <div v-if="r.question" class="card warn">
+      <b>{{ r.jobName }}: confirmation needed</b>
+      <p>{{ r.question }}</p>
+      <button class="danger" @click="answer(r, true)">Yes, continue</button>
+      <button @click="answer(r, false)">No</button>
+    </div>
+  </template>
+
+  <main v-if="tab==='Jobs'">
+    <div class="row"><h2>Backup jobs</h2><button @click="newJob()">+ New job</button></div>
+    <p v-if="!state.jobs || !state.jobs.length" class="muted">No jobs yet. Configure the server under Settings, then add a job.</p>
+    <div v-for="j in state.jobs" :key="j.id" class="card">
+      <div class="row">
+        <div>
+          <b>{{ j.name }}</b> <span class="tag">{{ typeLabel(j.type) }}</span>
+          <span v-if="!j.enabled" class="tag off">disabled</span>
+          <div class="muted">{{ j.sourcePath }} &rarr; {{ j.target }} &middot; {{ describe(j.schedule) }}</div>
+          <div class="muted" v-if="j.lastStartMs">Last: {{ fmt(j.lastStartMs) }}
+            <span v-if="j.lastDryRun" class="tag dry">DRY RUN</span> <span :class="'o-'+j.lastOutcome">{{ j.lastOutcome }}</span> {{ j.lastMessage }}</div>
+        </div>
+        <div class="actions">
+          <template v-if="runOf(j)">
+            <progress v-if="pct(runOf(j)) !== null" :value="pct(runOf(j))" max="100"></progress>
+            <span v-if="runOf(j).dryRun" class="tag dry">DRY RUN</span>
+            <span class="muted">{{ runOf(j).kind }}: {{ phase(runOf(j)) }}</span>
+            <button class="danger" @click="cancel(runOf(j))">Cancel</button>
+          </template>
+          <template v-else>
+            <button @click="run(j, false)">Run now</button>
+            <button v-if="j.type==='MIRROR'" @click="run(j, true)" title="Override the deletion guard for this run">Force run</button>
+            <button @click="restore(j)">Restore</button>
+            <button @click="editJob(j)">Edit</button>
+            <button @click="delJob(j)">Delete</button>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="form" class="card form">
+      <h3>{{ form.id ? 'Edit job' : 'New job' }}</h3>
+      <label>Name <input v-model="form.name"></label>
+      <label>Source folder
+        <span class="inline"><input v-model="form.sourcePath" placeholder="/path/to/folder"> <button type="button" @click="browse(form.sourcePath)">Browse</button></span>
+      </label>
+      <div v-if="fs" class="browser">
+        <div><b>{{ fs.path || 'Drives' }}</b>
+          <button type="button" v-if="fs.parent !== null" @click="browse(fs.parent)">..</button>
+          <button type="button" v-if="fs.path" @click="form.sourcePath = fs.path; fs=null">Use this folder</button>
+          <button type="button" @click="fs=null">Close</button></div>
+        <a v-for="d in fs.dirs" :key="d.path" @click="browse(d.path)">{{ d.name }}</a>
+      </div>
+      <label>Server target
+        <span class="inline">
+          <select v-if="targets.length" v-model="form.target"><option v-for="t in targets" :value="t.name">{{ t.name }}{{ t.description ? ' - ' + t.description : '' }}</option></select>
+          <input v-else v-model="form.target" placeholder="target name">
+          <button type="button" @click="loadTargets()">Load from server</button>
+        </span>
+      </label>
+      <label>Type
+        <select v-model="form.type"><option value="STANDARD">Standard</option><option value="DATE_ORDERED">Date Ordered</option><option value="MIRROR">Mirror</option></select>
+      </label>
+      <p v-if="form.type==='MIRROR'" class="muted">Mirror: files on the server that no longer exist here are moved to the server's deleted folder.</p>
+      <label v-if="form.type==='MIRROR'"><input type="checkbox" v-model="form.forceDeletions"> Always override the deletion guard</label>
+      <label>Schedule
+        <select v-model="form.schedule.mode"><option value="manual">Manual only</option><option value="interval">Every N minutes</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select>
+      </label>
+      <label v-if="form.schedule.mode==='interval'">Every (minutes) <input type="number" min="1" v-model.number="form.schedule.intervalMinutes"></label>
+      <label v-if="['daily','weekly'].includes(form.schedule.mode)">At <input type="time" v-model="form.schedule.time"></label>
+      <div v-if="form.schedule.mode==='weekly'" class="days">
+        <label v-for="(n,i) in dayNames" :key="i"><input type="checkbox" :checked="form.schedule.days.includes(i+1)" @change="toggleDay(i+1)"> {{ n }}</label>
+      </div>
+      <label><input type="checkbox" v-model="form.enabled"> Enabled (scheduled runs)</label>
+      <div><button class="primary" @click="saveJob()">Save</button> <button @click="form=null; fs=null">Cancel</button></div>
+    </div>
+  </main>
+
+  <main v-if="tab==='Activity'">
+    <h2>Runs</h2>
+    <table>
+      <tr><th>Job</th><th>Kind</th><th>Started</th><th>Result</th><th>Details</th></tr>
+      <tr v-for="r in runsList" :key="r.id">
+        <td>{{ r.jobName }}</td><td>{{ r.kind }} <span v-if="r.dryRun" class="tag dry">DRY RUN</span></td><td>{{ fmt(r.startMs) }}</td>
+        <td><span :class="'o-'+(r.outcome || 'RUNNING')">{{ r.state==='RUNNING' ? 'RUNNING ' + phase(r) : r.outcome }}</span></td>
+        <td><b v-if="r.dryRun">DRY RUN, nothing was {{ r.kind==='restore' ? 'written locally' : 'stored on the server' }}; counts are what WOULD happen. </b>{{ r.message }}<span v-if="r.summary"> {{ r.dryRun ? 'would be new' : 'new' }} {{ r.summary.uploaded }}, overwritten {{ r.summary.overwritten }}, conflicts {{ r.summary.conflicts }}, skipped {{ r.summary.skipped }}, deleted {{ r.summary.deleted }}, failed {{ r.summary.failed }}</span></td>
+      </tr>
+    </table>
+  </main>
+
+  <main v-if="tab==='Logs'">
+    <div class="row"><h2>Logs</h2>
+      <span><select v-model="logLevel" @change="loadLogs()"><option value="">all</option><option>INFO</option><option>WARN</option><option>ERROR</option></select>
+      <button @click="loadLogs()">Refresh</button></span></div>
+    <table class="logs">
+      <tr v-for="(l,i) in logs" :key="i" :class="'l-'+l.level"><td>{{ fmt(l.ts) }}</td><td>{{ l.level }}</td><td>{{ jobName(l.job) }}</td><td>{{ l.message }}</td></tr>
+    </table>
+    <p class="muted">Log files: {{ state.dataDir }}/logs (weekly rotation)</p>
+  </main>
+
+  <main v-if="tab==='Settings'">
+    <h2>Server and login</h2>
+    <div class="card form">
+      <label>Server address <input v-model="cfg.serverHost"></label>
+      <label>Port <input type="number" v-model.number="cfg.serverPort"></label>
+      <label>User <input v-model="cfg.user"></label>
+      <label>Password <input type="password" v-model="cfg.password" :placeholder="state.passwordSet ? '(unchanged)' : ''"></label>
+      <label>Device ID <input v-model="cfg.deviceId"></label>
+      <label>Parallel transfers <input type="number" min="1" max="16" v-model.number="cfg.parallelism"></label>
+      <div><button class="primary" @click="saveCfg()">Save</button> <button @click="testConn()">Test connection</button></div>
+    </div>
+    <p class="muted">Config: {{ state.dataDir }}/config.json &middot; this UI listens on 127.0.0.1 only.</p>
+  </main>
+</div>
+<script src="/vue.global.prod.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

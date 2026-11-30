@@ -1,0 +1,35 @@
+:root { --bg:#f6f7f9; --fg:#1d2330; --card:#fff; --line:#d8dce3; --accent:#2f6fed; --bad:#c0392b; --ok:#1e8449; --warn:#b9770e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14171c; --fg:#e4e7ec; --card:#1d2128; --line:#333a45; --accent:#6b9bff; --bad:#ff7b6b; --ok:#5fd08a; --warn:#e5b04f; } }
+[v-cloak] { display:none; }
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+header { display:flex; gap:16px; align-items:center; padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header nav { display:flex; gap:4px; flex-wrap:wrap; }
+header nav a { padding:4px 10px; border-radius:6px; text-decoration:none; color:var(--fg); }
+header nav a.active { background:var(--accent); color:#fff; }
+a { color:var(--accent); }
+.grow { flex:1; }
+main { padding:16px; max-width:1200px; margin:0 auto; }
+table { border-collapse:collapse; width:100%; background:var(--card); margin:8px 0 16px; display:block; overflow-x:auto; }
+th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-weight:600; background:var(--bg); }
+.form { display:flex; flex-direction:column; gap:10px; max-width:520px; background:var(--card); padding:14px; border:1px solid var(--line); border-radius:8px; }
+.form.inline { flex-direction:row; flex-wrap:wrap; max-width:none; align-items:center; }
+.form label { display:flex; flex-direction:column; gap:3px; }
+input, select, textarea, button { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+input[type=checkbox] { width:auto; }
+button { cursor:pointer; background:var(--accent); color:#fff; border:0; }
+button.danger { background:var(--bad); }
+button:disabled { opacity:.5; cursor:default; }
+fieldset { border:1px solid var(--line); border-radius:6px; display:flex; gap:12px; flex-wrap:wrap; }
+.error, .info { margin:8px 16px; padding:8px 12px; border-radius:6px; cursor:pointer; }
+.error { background:var(--bad); color:#fff; } .info { background:var(--ok); color:#fff; }
+.warn { color:var(--warn); } .bad { color:var(--bad); } .ok { color:var(--ok); }
+.o-SUCCESS { color:var(--ok); } .o-FAILED { color:var(--bad); } .o-PARTIAL, .o-CANCELLED { color:var(--warn); }
+.l-ERROR td { color:var(--bad); } .l-WARN td { color:var(--warn); }
+.logs td { font-family:ui-monospace, monospace; font-size:12px; }
+small { color:#8a93a3; }
+
+.badge-dry { background: #e8a000; color: #000; font-weight: bold; font-size: 0.75em; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.badge-live { background: #2a7d2a; color: #fff; font-size: 0.75em; padding: 1px 6px; border-radius: 3px; }
+.plan-view { border: 2px solid #e8a000; padding: 0.5em; margin-top: 1em; }

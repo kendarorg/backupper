@@ -1,0 +1,47 @@
+# NOTE: all targets are DRY RUN by default (the server records what it WOULD do and changes nothing).
+# After checking a run's planned actions in the web UI, switch a target to "live" under Targets (or turn off
+# "Dry run by default" in Settings). See server/README.md.
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: kbackup
+      MYSQL_USER: kbackup
+      MYSQL_PASSWORD: ${KBACKUP_DB_PASSWORD:-kbackup}
+      MYSQL_ROOT_PASSWORD: ${KBACKUP_DB_ROOT_PASSWORD:-change-me-root}
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "8080:8080"   # web UI + REST (put a reverse proxy in front for HTTPS)
+      - "8765:8765"   # backup protocol (plain TCP)
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/kbackup?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: kbackup
+      SPRING_DATASOURCE_PASSWORD: ${KBACKUP_DB_PASSWORD:-kbackup}
+      # optional: initial admin password (otherwise generated and printed in the log)
+      KBACKUP_ADMIN_PASSWORD: ${KBACKUP_ADMIN_PASSWORD:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      # every target is a folder below /storage; map real host paths here
+      - ./data/storage:/storage
+      # example: - /mnt/photos/alice:/storage/alice-images
+      - ./data/backup-self:/backup-self
+      - ./data/config:/config
+      - ./data/logs:/logs
+      - ./data/downloads:/downloads   # optional: latest APK / desktop builds, served at /downloads/

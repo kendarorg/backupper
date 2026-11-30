@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Family Backup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header>
+    <b>Family Backup</b>
+    <nav v-if="me && !me.mustChangePassword">
+      <a v-for="t in tabs" :key="t.id" href="#" :class="{active: tab===t.id}" @click.prevent="go(t.id)">{{ t.label }}</a>
+    </nav>
+    <span class="grow"></span>
+    <span v-if="me">{{ me.username }} ({{ me.role }}) <a href="#" @click.prevent="logout">Log out</a></span>
+  </header>
+  <div v-if="error" class="error" @click="error=''">{{ error }}</div>
+  <div v-if="info" class="info" @click="info=''">{{ info }}</div>
+
+  <main v-if="!me">
+    <h2>Log in</h2>
+    <form @submit.prevent="login" class="form">
+      <label>User <input v-model="loginForm.username" autofocus></label>
+      <label>Password <input type="password" v-model="loginForm.password"></label>
+      <button>Log in</button>
+    </form>
+  </main>
+
+  <main v-else-if="me.mustChangePassword">
+    <h2>Change your password</h2>
+    <p>You must set a new password before continuing.</p>
+    <form @submit.prevent="changePassword" class="form">
+      <label>Current password <input type="password" v-model="pw.old"></label>
+      <label>New password <input type="password" v-model="pw.new"></label>
+      <button>Change password</button>
+    </form>
+  </main>
+
+  <main v-else>
+    <!-- user pages -->
+    <section v-if="tab==='my'">
+      <h2>My backups</h2>
+      <table>
+        <tr><th>Target</th><th>Description</th><th>Files</th><th>Conflicts</th><th>Mode</th><th>State</th><th>Last run</th></tr>
+        <tr v-for="t in myTargets" :key="t.id">
+          <td>{{ t.name }}</td><td>{{ t.description }}</td><td>{{ t.files }}</td><td>{{ t.conflicts }}</td>
+          <td><span v-if="t.dryRun" class="badge-dry">DRY RUN</span><span v-else class="badge-live">LIVE</span></td>
+          <td>{{ t.busy ? 'running' : 'idle' }}</td>
+          <td v-if="t.lastRun"><span :class="'o-'+t.lastRun.outcome">{{ t.lastRun.outcome }}</span> {{ date(t.lastRun.start_ms) }} ({{ t.lastRun.device }})</td>
+          <td v-else>never</td>
+        </tr>
+        <tr v-if="!myTargets.length"><td colspan="7">No targets yet. Ask an administrator to create one for you.</td></tr>
+      </table>
+      <h3>Active sessions</h3>
+      <sessions-table :rows="mySessions" :kill="false"></sessions-table>
+      <h3>Run summaries</h3>
+      <runs-table :rows="myRuns" :all="false" @plan="openPlan"></runs-table>
+      <h3>Change password</h3>
+      <form @submit.prevent="changePassword" class="form inline">
+        <input type="password" placeholder="current" v-model="pw.old"><input type="password" placeholder="new" v-model="pw.new"><button>Change</button>
+      </form>
+    </section>
+
+    <!-- admin pages -->
+    <section v-if="tab==='users'">
+      <h2>Users</h2>
+      <table>
+        <tr><th>User</th><th>Role</th><th></th></tr>
+        <tr v-for="u in users" :key="u.id">
+          <td>{{ u.username }} <small v-if="u.mustChangePassword">(must change password)</small></td>
+          <td>{{ u.role }}</td>
+          <td>
+            <button @click="setRole(u, u.role==='admin'?'user':'admin')">Make {{ u.role==='admin'?'user':'admin' }}</button>
+            <button @click="resetPw(u)">Reset password</button>
+            <button class="danger" @click="delUser(u)">Delete</button>
+          </td>
+        </tr>
+      </table>
+      <h3>New user</h3>
+      <form @submit.prevent="addUser" class="form inline">
+        <input v-model="newUser.username" placeholder="username"><input v-model="newUser.password" placeholder="initial password">
+        <select v-model="newUser.role"><option>user</option><option>admin</option></select><button>Create</button>
+      </form>
+    </section>
+
+    <section v-if="tab==='targets'">
+      <h2>Targets</h2>
+      <table>
+        <tr><th>Owner</th><th>Name</th><th>Folder</th><th>Type</th><th>Mode</th><th>Files</th><th>Index</th><th>Conflicts</th><th></th></tr>
+        <tr v-for="t in targets" :key="t.id">
+          <td>{{ t.owner }}</td><td>{{ t.name }}<br><small>{{ t.description }}</small></td><td>{{ t.path }}</td><td>{{ t.typeHint === 'DATE_ORDERED' ? 'Date Ordered' : (t.typeHint || '-') }}</td>
+          <td><span v-if="t.dryRun" class="badge-dry">DRY RUN</span><span v-else class="badge-live">LIVE</span><br><small>override: {{ t.dryRunMode }}</small><br>
+            <select :value="t.dryRunMode" @change="setDry(t, $event.target.value); $event.target.value = t.dryRunMode">
+              <option value="INHERIT">inherit server default</option><option value="DRY_RUN">force dry run</option><option value="LIVE">live (confirm)</option></select></td>
+          <td>{{ t.files }}</td>
+          <td><span v-if="t.scan && t.scan.running">scanning...</span><span v-else-if="t.indexed">{{ date(t.indexedMs) }}</span><span v-else>not indexed</span>
+            <br><small v-if="t.scan && t.scan.error" class="bad">{{ t.scan.error }}</small></td>
+          <td>{{ t.conflicts }}</td>
+          <td><button @click="scan(t)" :disabled="!!t.lockedBy">Re-run index scan</button> <button class="danger" @click="delTarget(t)" :disabled="!!t.lockedBy">Remove</button>
+            <small v-if="t.lockedBy"><br>in use: {{ t.lockedBy }}</small></td>
+        </tr>
+      </table>
+      <h3>New target</h3>
+      <form @submit.prevent="addTarget" class="form">
+        <label>Owner <select v-model="newTarget.userId"><option v-for="u in users" :value="u.id">{{ u.username }}</option></select></label>
+        <label>Name <input v-model="newTarget.name" placeholder="images"></label>
+        <label>Folder (below storage root) <input v-model="newTarget.folder" placeholder="alice/images"></label>
+        <label>Description <input v-model="newTarget.description"></label>
+        <label>Intended type
+          <select v-model="newTarget.typeHint"><option value="">(any)</option><option>STANDARD</option><option value="DATE_ORDERED">Date Ordered</option><option>MIRROR</option></select></label>
+        <button>Create (starts index scan)</button>
+        <p v-if="newTarget.typeHint==='MIRROR'" class="warn">Mirror warning: if the folder already contains files, every file that is not on the source will be moved to .kbackup/deleted.</p>
+      </form>
+    </section>
+
+    <section v-if="tab==='conflicts'">
+      <h2>Conflicts</h2>
+      <p>Unresolved conflicts are discarded when a new backup starts on the same target.</p>
+      <table>
+        <tr><th>Target</th><th>Existing file</th><th>Reason</th><th>Existing</th><th>New version</th><th>Device</th><th></th></tr>
+        <tr v-for="c in conflicts" :key="c.id">
+          <td>{{ c.target }}</td><td>{{ c.existingPath }}</td><td>{{ c.reason }}</td>
+          <td>{{ c.existingSize!=null ? size(c.existingSize)+', '+date(c.existingModifiedMs) : '-' }}</td>
+          <td>{{ size(c.size) }}, {{ date(c.modifiedMs) }}</td><td>{{ c.device }}</td>
+          <td><button @click="resolve(c,'KEEP_EXISTING')">Keep existing</button> <button @click="resolve(c,'USE_NEW')">Use new</button> <button @click="resolve(c,'KEEP_BOTH')">Keep both</button></td>
+        </tr>
+        <tr v-if="!conflicts.length"><td colspan="7">No conflicts.</td></tr>
+      </table>
+    </section>
+
+    <section v-if="tab==='sessions'">
+      <h2>Active sessions</h2>
+      <sessions-table :rows="sessions" :kill="true" @kill="kill"></sessions-table>
+    </section>
+
+    <section v-if="tab==='settings' && settings">
+      <h2>Settings</h2>
+      <form @submit.prevent="saveSettings" class="form">
+        <fieldset><legend>Date Ordered backup date folders</legend>
+          <label><input type="checkbox" v-model="settings.dateYear"> Year</label>
+          <label><input type="checkbox" v-model="settings.dateMonth"> Month</label>
+          <label><input type="checkbox" v-model="settings.dateDay"> Day</label></fieldset>
+        <label>Exclude patterns (one per line; wildcards or regex:...)
+          <textarea rows="5" v-model="excludeText"></textarea></label>
+        <label><input type="checkbox" v-model="settings.dryRunDefault"> Dry run by default (targets without an override only record what they WOULD do and change nothing)</label>
+        <label>Parallelism limit <input type="number" min="1" max="32" v-model.number="settings.parallelism"></label>
+        <label>Inactivity timeout (minutes) <input type="number" min="1" v-model.number="timeoutMin"></label>
+        <label>.kbackup/deleted retention (days) <input type="number" min="0" v-model.number="settings.deletedRetentionDays"></label>
+        <label>Mirror guard: percent <input type="number" min="0" max="100" v-model.number="settings.mirrorGuardPercent"></label>
+        <label>Mirror guard: min files <input type="number" min="0" v-model.number="settings.mirrorGuardMinFiles"></label>
+        <label>Log level <select v-model="settings.logLevel"><option>ERROR</option><option>WARN</option><option>INFO</option><option>DEBUG</option></select></label>
+        <label><input type="checkbox" v-model="settings.perFileLogging"> Per-file logging (for testing/debugging)</label>
+        <label>Timezone <input v-model="settings.timezone" placeholder="Europe/Berlin"></label>
+        <fieldset><legend>Self-backup schedule</legend>
+          <label>Schedule <select v-model="settings.selfBackupSchedule"><option>NONE</option><option>DAILY</option><option>WEEKLY</option></select></label>
+          <label>Time (server timezone) <input v-model="settings.selfBackupTime" placeholder="03:00"></label>
+          <label v-if="settings.selfBackupSchedule==='WEEKLY'">Weekday <select v-model.number="settings.selfBackupDay">
+            <option v-for="(d,i) in ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']" :value="i+1">{{ d }}</option></select></label></fieldset>
+        <button>Save settings</button>
+      </form>
+    </section>
+
+    <section v-if="tab==='selfbackup' && selfbackup">
+      <h2>Self-backup</h2>
+      <p>Settings and a database dump are copied to the backup-self volume; the last 7 are kept. Stored files are not included.</p>
+      <p>Last run: {{ selfbackup.lastRunMs ? date(selfbackup.lastRunMs) : 'never' }} <b :class="(selfbackup.lastResult||'').startsWith('OK')?'ok':'bad'">{{ selfbackup.lastResult }}</b></p>
+      <button @click="runSelfBackup">Run now</button>
+      <ul><li v-for="b in selfbackup.backups">{{ b }}</li></ul>
+    </section>
+
+    <section v-if="planView" class="plan-view">
+      <h2>Planned actions <span class="badge-dry" v-if="planView.dryRun">DRY RUN</span>
+        <button @click="planView=null">Close</button></h2>
+      <p>Run {{ planView.run.target_name }} / {{ planView.run.run_mode }} {{ planView.run.backup_type }}, {{ date(planView.run.start_ms) }}, device {{ planView.run.device }}.
+        <span v-if="planView.dryRun">Nothing was stored or changed. Counts: <span v-for="(n,a) in planView.storedCounts">{{ a }}={{ n }} </span>
+        (total entries {{ planView.run.total_entries }}<span v-if="planView.run.total_entries > planView.run.stored_entries">, only the first {{ planView.run.stored_entries }} are kept</span>);
+        unchanged files (skipped: {{ planView.run.skipped }}) are counted only. For Date Ordered backups the date folder is computed from EXIF in the first 4 MB of each file, falling back to file times.</span>
+        <span v-else>This was a live run; no plan is recorded.</span></p>
+      <table v-if="planView.dryRun">
+        <tr><th>Action</th><th>Path</th><th>Destination</th><th>Size</th><th>Note</th></tr>
+        <tr v-for="e in planView.entries"><td>{{ e.action }}</td><td>{{ e.path }}</td><td>{{ e.dest }}</td><td>{{ size(e.size) }}</td><td>{{ e.detail }}</td></tr>
+      </table>
+    </section>
+
+    <section v-if="tab==='runs'">
+      <h2>All run summaries</h2>
+      <runs-table :rows="allRuns" :all="true" @plan="openPlan"></runs-table>
+    </section>
+
+    <section v-if="tab==='logs'">
+      <h2>Logs</h2>
+      <form @submit.prevent="loadLogs" class="form inline">
+        <select v-model="logFilter.level"><option value="">all levels</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>DEBUG</option></select>
+        <input v-model="logFilter.q" placeholder="text"><input v-model="logFilter.user" placeholder="user"><button>Search</button>
+      </form>
+      <table class="logs">
+        <tr><th>Time</th><th>Level</th><th>User/device</th><th>Target</th><th>Message</th></tr>
+        <tr v-for="l in logs" :key="l.id" :class="'l-'+l.log_level"><td>{{ date(l.ts_ms) }}</td><td>{{ l.log_level }}</td>
+          <td>{{ l.username }}<span v-if="l.device">/{{ l.device }}</span></td><td>{{ l.target_name }}</td><td>{{ l.msg }}</td></tr>
+      </table>
+    </section>
+  </main>
+</div>
+<script src="vendor/vue.global.prod.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

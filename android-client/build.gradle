@@ -1,0 +1,50 @@
+// Android application module. Requires the Android SDK (ANDROID_HOME) and network access to google() for AGP.
+// settings.gradle includes this module only when ANDROID_HOME/ANDROID_SDK_ROOT or -PincludeAndroid=true is set.
+// NOTE: AGP 9.x is the line that supports the Gradle 9.1 wrapper used by this repo. This file could not be
+// compiled in the authoring environment (no Android SDK); adjust the AGP version if your Android Studio differs.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.0.0'
+    }
+}
+
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'kbackup.android'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'kbackup.android'
+        minSdk = 30
+        targetSdk = 34
+        versionCode = 1
+        versionName = '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+        }
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation project(':common')
+    implementation 'androidx.work:work-runtime:2.9.1'
+    implementation 'androidx.core:core:1.13.1'
+    testImplementation 'junit:junit:4.13.2'
+}
