@@ -22,6 +22,7 @@ public class IndexService {
     private final RunService runs;
     private final LockManager locks;
     private final LogService log;
+    private SettingsService settings;
     private final ExecutorService exec = Executors.newCachedThreadPool(r -> { Thread t = new Thread(r, "index-scan"); t.setDaemon(true); return t; });
     private final Map<Long, ScanStatus> status = new ConcurrentHashMap<>();
 
@@ -32,6 +33,31 @@ public class IndexService {
         this.locks = locks;
         this.log = log;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSettings(@org.springframework.context.annotation.Lazy SettingsService settings) { this.settings = settings; }
+
+    private static boolean isNum(String s, int len, int min, int max) {
+        if (s.length() != len) return false;
+        for (int i = 0; i < len; i++) if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+        int v = Integer.parseInt(s);
+        return v >= min && v <= max;
+    }
+
+    /**
+     * Date Ordered: path minus the leading date folders (as many as the year/month/day settings enable, only those that look like dates).
+     * "2026/11/05/DCIM/IMG_1.jpg" becomes "DCIM/IMG_1.jpg". The file name itself is never stripped.
+     */
+    public static String stripDateFolders(kbackup.common.model.DateGrouping g, String path) {
+        String[] seg = path.split("/");
+        int i = 0;
+        if (g.year() && i < seg.length - 1) { if (!isNum(seg[i], 4, 1, 9999)) return path; i++; }
+        if (g.month() && i < seg.length - 1) { if (!isNum(seg[i], 2, 1, 12)) return stripped(seg, i); i++; }
+        if (g.day() && i < seg.length - 1) { if (!isNum(seg[i], 2, 1, 31)) return stripped(seg, i); i++; }
+        return stripped(seg, i);
+    }
+
+    private static String stripped(String[] seg, int from) { return String.join("/", java.util.Arrays.copyOfRange(seg, from, seg.length)); }
 
     public ScanStatus status(long targetId) { return status.get(targetId); }
 
@@ -55,7 +81,7 @@ public class IndexService {
         });
     }
 
-    /** Synchronous scan; caller holds the target lock. New files get source path = relative path, except for DATE_ORDERED (none). */
+    /** Synchronous scan; caller holds the target lock. New files get source path = relative path; for DATE_ORDERED the relative path minus the leading date folders. */
     public ScanStatus scan(TargetService.Target t, BackupType type) throws IOException {
         long start = System.currentTimeMillis();
         targets.ensureDirs(t);
@@ -68,6 +94,8 @@ public class IndexService {
         }
         Set<String> seen = new HashSet<>();
         int[] c = new int[3]; // scanned, added, updated
+        kbackup.common.model.DateGrouping grouping = type == BackupType.DATE_ORDERED && settings != null ? settings.sessionSettings().dateGrouping() : null;
+        List<InventoryStore.NewFile> batch = new ArrayList<>();
         Path root = t.dir();
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) {
@@ -83,7 +111,8 @@ public class IndexService {
                 long mod = a.lastModifiedTime().toMillis();
                 InventoryStore.FileRec r = known.get(rel);
                 if (r == null) {
-                    files.upsert(t.id(), rel, type == BackupType.DATE_ORDERED ? null : rel, a.size(), mod, mod, mod);
+                    batch.add(new InventoryStore.NewFile(rel, grouping != null ? stripDateFolders(grouping, rel) : rel, a.size(), mod));
+                    if (batch.size() >= 1000) { files.insertBatch(t.id(), batch); batch.clear(); }
                     c[1]++;
                 } else if (r.size() != a.size() || Math.abs(r.modifiedMs() - mod) > 2000) {
                     files.updateStat(r.id(), a.size(), mod);
@@ -93,6 +122,7 @@ public class IndexService {
             }
             @Override public FileVisitResult visitFileFailed(Path f, IOException e) { return FileVisitResult.CONTINUE; }
         });
+        files.insertBatch(t.id(), batch);
         int removed = 0;
         for (InventoryStore.FileRec r : known.values()) if (!seen.contains(r.path())) { files.deleteById(r.id()); removed++; }
         targets.markIndexed(t.id());

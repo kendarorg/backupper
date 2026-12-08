@@ -295,7 +295,7 @@ class ServerIntegrationTest {
                 var ctl = kbackup.common.protocol.MessageChannel.of(cs);
                 ctl.send(new kbackup.common.protocol.Messages.Hello(kbackup.common.protocol.Protocol.VERSION, "test"));
                 ctl.expect(kbackup.common.protocol.Messages.Hello.class);
-                ctl.send(new kbackup.common.protocol.Messages.Login("alice", "pw12", "dev-guard"));
+                ctl.send(new kbackup.common.protocol.Messages.Login("alice", "pw12", "dev1"));
                 assertTrue(ctl.expect(kbackup.common.protocol.Messages.LoginResult.class).ok());
                 ctl.expect(kbackup.common.protocol.Messages.Settings.class);
                 ctl.send(new kbackup.common.protocol.Messages.SelectTarget(t.name(), SessionMode.BACKUP, BackupType.MIRROR));
@@ -303,10 +303,157 @@ class ServerIntegrationTest {
                 ctl.send(new kbackup.common.protocol.Messages.PlanChunk(List.of(), List.of("a.txt", "b.txt"), true, force));
                 var ack = ctl.expect(kbackup.common.protocol.Messages.PlanAck.class);
                 assertEquals(force, ack.ok(), ack.message());
-                if (!force) assertEquals(2, store.count(t.id()));
+                assertEquals(2, store.count(t.id()), "deletions never happen at plan time");
+                if (force) { // executed on Finish of a run without failures
+                    long now = System.currentTimeMillis();
+                    ctl.send(new kbackup.common.protocol.Messages.Finish(new RunSummary(Outcome.SUCCESS, now, now, 0, 0, 0, 0, 2, 0, 0, "", false)));
+                    ctl.expect(kbackup.common.protocol.Messages.FinishAck.class);
+                }
             }
         }
         assertEquals(0, store.count(t.id()));
+    }
+
+    ClientConfig cfgFor(String device) { return new ClientConfig().server("localhost", tcp.port()).credentials("alice", "pw12", device).parallelism(2); }
+
+    RunSummary backupAs(String device, TargetService.Target t, BackupType type, Path src) {
+        return BackupRunner.run(cfgFor(device), new BackupJob(t.name(), type), new FsSource(src), RunCallbacks.NONE, new CancelToken());
+    }
+
+    @Test @Order(20)
+    void stripDateFoldersAndDeviceSuffix() {
+        var all = DateGrouping.DEFAULT;
+        assertEquals("DCIM/IMG_1.jpg", IndexService.stripDateFolders(all, "2026/11/05/DCIM/IMG_1.jpg"));
+        assertEquals("DCIM/IMG_1.jpg", IndexService.stripDateFolders(new DateGrouping(true, true, false), "2026/11/DCIM/IMG_1.jpg"));
+        assertEquals("a.jpg", IndexService.stripDateFolders(all, "a.jpg"));
+        assertEquals("Holiday/a.jpg", IndexService.stripDateFolders(all, "Holiday/a.jpg"));
+        assertEquals("2026/a.jpg", IndexService.stripDateFolders(all, "2026/a.jpg").equals("a.jpg") ? "2026/a.jpg" : "x");
+        assertEquals("2026/11/05/DCIM/IMG_0001 (phone-b).JPG", BackupTcpServer.withDeviceSuffix("2026/11/05/DCIM/IMG_0001.JPG", "phone-b"));
+        assertEquals("a/noext (d_1)", BackupTcpServer.withDeviceSuffix("a/noext", "d 1"));
+    }
+
+    @Test @Order(21)
+    void dateOrderedFirstScanRecordsSourcePathSoNothingIsReuploaded() throws Exception {
+        TargetService.Target t = newTarget("DATE_ORDERED");
+        Instant m = Instant.parse("2026-11-05T12:00:00Z");
+        write(t.dir(), "2026/11/05/DCIM/IMG_1.jpg", "photo-1", m);
+        Path src = Files.createDirectory(root.resolve("src-existing-photos"));
+        write(src, "DCIM/IMG_1.jpg", "photo-1", m);
+        RunSummary s = backup(t, BackupType.DATE_ORDERED, src);
+        assertEquals(Outcome.SUCCESS, s.outcome(), s.toLine());
+        assertEquals(0, s.uploaded() + s.overwritten() + s.conflicts(), s.toLine());
+        assertEquals(1, s.skipped());
+        assertTrue(store.findBySource(t.id(), "DCIM/IMG_1.jpg").isPresent());
+    }
+
+    @Test @Order(22)
+    void dateOrderedIdenticalFileAtDestinationIsAdoptedNotConflicted() throws Exception {
+        TargetService.Target t = newTarget("DATE_ORDERED");
+        Instant m = Instant.parse("2026-11-05T12:00:00Z");
+        write(t.dir(), "2026/11/05/a.txt", "same-bytes", m);
+        targets.markIndexed(t.id());
+        store.upsert(t.id(), "2026/11/05/a.txt", null, 10, m.toEpochMilli(), m.toEpochMilli(), m.toEpochMilli());
+        Path src = Files.createDirectory(root.resolve("src-adopt"));
+        write(src, "a.txt", "same-bytes", m);
+        RunSummary s = backup(t, BackupType.DATE_ORDERED, src);
+        assertEquals(Outcome.SUCCESS, s.outcome(), s.toLine());
+        assertTrue(conflicts.list(t.id()).isEmpty());
+        assertTrue(store.findBySource(t.id(), "a.txt").isPresent());
+        assertEquals(1, store.count(t.id()));
+        // same size, different content: a real conflict
+        write(t.dir(), "2026/11/05/b.txt", "AAAA", m);
+        store.upsert(t.id(), "2026/11/05/b.txt", null, 4, m.toEpochMilli(), m.toEpochMilli(), m.toEpochMilli());
+        write(src, "b.txt", "BBBB", m);
+        backup(t, BackupType.DATE_ORDERED, src);
+        assertEquals(1, conflicts.list(t.id()).size());
+    }
+
+    @Test @Order(23)
+    void mirrorPlanInSeveralChunksIsGuardedOnceWithOneAck() throws Exception {
+        TargetService.Target t = newTarget("MIRROR");
+        targets.markIndexed(t.id());
+        for (int i = 0; i < 2500; i++) store.upsert(t.id(), "f" + i + ".txt", "f" + i + ".txt", 1, 1000, 1000, 1000);
+        List<String> del = new ArrayList<>();
+        for (int i = 0; i < 2500; i++) del.add("f" + i + ".txt");
+        try (java.net.Socket cs = new java.net.Socket("localhost", tcp.port())) {
+            var ctl = kbackup.common.protocol.MessageChannel.of(cs);
+            ctl.send(new kbackup.common.protocol.Messages.Hello(kbackup.common.protocol.Protocol.VERSION, "test"));
+            ctl.expect(kbackup.common.protocol.Messages.Hello.class);
+            ctl.send(new kbackup.common.protocol.Messages.Login("alice", "pw12", "dev-chunks"));
+            assertTrue(ctl.expect(kbackup.common.protocol.Messages.LoginResult.class).ok());
+            ctl.expect(kbackup.common.protocol.Messages.Settings.class);
+            ctl.send(new kbackup.common.protocol.Messages.SelectTarget(t.name(), SessionMode.BACKUP, BackupType.MIRROR));
+            assertTrue(ctl.expect(kbackup.common.protocol.Messages.TargetSelected.class).ok());
+            ctl.send(new kbackup.common.protocol.Messages.PlanChunk(List.of(), del.subList(0, 2000), false, false));
+            ctl.send(new kbackup.common.protocol.Messages.PlanChunk(List.of(), del.subList(2000, 2500), true, false));
+            assertFalse(ctl.expect(kbackup.common.protocol.Messages.PlanAck.class).ok());
+            ctl.send(new kbackup.common.protocol.Messages.PlanChunk(List.of(), List.of(), true, false)); // ignored after a refusal
+            ctl.send(new kbackup.common.protocol.Messages.Ping());
+            ctl.expect(kbackup.common.protocol.Messages.Pong.class); // a second PlanAck would arrive first and fail this
+            assertEquals(2500, store.count(t.id()));
+        }
+    }
+
+    @Test @Order(24)
+    void mirrorTargetBelongsToOneDevice() throws Exception {
+        TargetService.Target t = newTarget("MIRROR");
+        Path src = Files.createDirectory(root.resolve("src-bound"));
+        write(src, "a.txt", "a", Instant.parse("2024-03-03T00:00:00Z"));
+        assertEquals(Outcome.SUCCESS, backupAs("pc-1", t, BackupType.MIRROR, src).outcome());
+        assertEquals("pc-1", targets.get(t.id()).boundDevice());
+        RunSummary other = backupAs("pc-2", t, BackupType.MIRROR, src);
+        assertEquals(Outcome.FAILED, other.outcome());
+        assertTrue(other.message().contains("mirrored by device pc-1"), other.message());
+        // standard targets stay shared; dry runs neither bind nor are refused
+        TargetService.Target dry = newDryTarget("MIRROR");
+        assertEquals(Outcome.SUCCESS, backupAs("pc-1", dry, BackupType.MIRROR, src).outcome());
+        assertNull(targets.get(dry.id()).boundDevice());
+        targets.clearBinding(t.id());
+        assertEquals(Outcome.SUCCESS, backupAs("pc-2", t, BackupType.MIRROR, src).outcome());
+        assertEquals("pc-2", targets.get(t.id()).boundDevice());
+    }
+
+    @Test @Order(25)
+    void dateOrderedTwoDevicesWithSameNamesDoNotCollide() throws Exception {
+        TargetService.Target t = newTarget("DATE_ORDERED");
+        Instant m = Instant.parse("2026-11-05T12:00:00Z");
+        Path a = Files.createDirectory(root.resolve("src-phone-a")), b = Files.createDirectory(root.resolve("src-phone-b"));
+        write(a, "DCIM/100APPLE/IMG_0001.JPG", "photo of A", m);
+        write(b, "DCIM/100APPLE/IMG_0001.JPG", "photo of B", m);
+        assertEquals(Outcome.SUCCESS, backupAs("phone-a", t, BackupType.DATE_ORDERED, a).outcome());
+        RunSummary sb = backupAs("phone-b", t, BackupType.DATE_ORDERED, b);
+        assertEquals(Outcome.SUCCESS, sb.outcome(), sb.toLine());
+        assertEquals(1, sb.uploaded(), sb.toLine());
+        assertEquals(0, sb.conflicts() + sb.overwritten());
+        assertEquals("photo of A", read(t.dir().resolve("2026/11/05/DCIM/100APPLE/IMG_0001.JPG")));
+        assertEquals("photo of B", read(t.dir().resolve("2026/11/05/DCIM/100APPLE/IMG_0001 (phone-b).JPG")));
+        // each device sees only its own files: nothing to do on the next runs
+        for (String[] r : new String[][]{{"phone-a", "a"}, {"phone-b", "b"}}) {
+            RunSummary again = backupAs(r[0], t, BackupType.DATE_ORDERED, r[1].equals("a") ? a : b);
+            assertEquals(0, again.uploaded() + again.overwritten() + again.conflicts(), again.toLine());
+        }
+        // change B's photo: overwrites its own suffixed copy only
+        write(b, "DCIM/100APPLE/IMG_0001.JPG", "photo of B, edited", m.plusSeconds(60));
+        RunSummary edited = backupAs("phone-b", t, BackupType.DATE_ORDERED, b);
+        assertEquals(1, edited.overwritten(), edited.toLine());
+        assertEquals("photo of A", read(t.dir().resolve("2026/11/05/DCIM/100APPLE/IMG_0001.JPG")));
+        assertEquals("photo of B, edited", read(t.dir().resolve("2026/11/05/DCIM/100APPLE/IMG_0001 (phone-b).JPG")));
+    }
+
+    @Test @Order(26)
+    void mirrorDeletionsHappenOnFinishOnlyAfterSuccessfulRun() throws Exception {
+        TargetService.Target t = newTarget("MIRROR");
+        Path src = Files.createDirectory(root.resolve("src-mirror-finish"));
+        Instant m = Instant.parse("2024-03-03T00:00:00Z");
+        for (String n : new String[]{"a", "b", "c", "d"}) write(src, n + ".txt", n, m);
+        assertEquals(Outcome.SUCCESS, backup(t, BackupType.MIRROR, src).outcome());
+        Files.delete(src.resolve("d.txt"));
+        write(src, "e.txt", "e", m);
+        RunSummary s = backup(t, BackupType.MIRROR, src);
+        assertEquals(Outcome.SUCCESS, s.outcome(), s.toLine());
+        assertEquals(1, s.deleted());
+        assertFalse(Files.exists(t.dir().resolve("d.txt")));
+        assertEquals(4, store.count(t.id()));
     }
 
     static class ConflictServiceHelper {
@@ -330,7 +477,7 @@ class ServerIntegrationTest {
         assertEquals("pre-existing", read(t.dir().resolve("old.txt")));
         assertFalse(Files.exists(t.dir().resolve("Camera")));
         assertTrue(store.findBySource(t.id(), "Camera/note.txt").isPresent());
-        assertTrue(store.findBySource(t.id(), "old.txt").isEmpty());
+        assertTrue(store.findBySource(t.id(), "old.txt").isPresent(), "first scan records the source path of existing files");
 
         // re-run: matched by source path -> skip
         RunSummary s2 = backup(t, BackupType.DATE_ORDERED, src);

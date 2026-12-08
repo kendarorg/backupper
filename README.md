@@ -8,11 +8,11 @@ This README describes what is implemented.
 ## Features
 
 - Server (Spring Boot + MySQL) in Docker: custom TCP backup protocol, REST API and a Vue 3 web UI (no build step).
-- Clients: desktop (Linux, Windows, macOS; headless service with a local web UI) and Android (11+, API 30).
+- Clients: desktop (Linux, Windows, macOS; headless service with a local web UI), a Windows tray client in .NET ([dotnet-client](dotnet-client/README.md)) and Android (11+, API 30).
 - Three backup types per job: Standard, Date Ordered, Mirror.
 - Dry run by default: a new target only records what it would do (see below).
 - Per-user backup targets (folders under `/storage`), roles `user` and `admin`.
-- Block-wise transfer with CRC32 checks (per block and per file), zip compression for large messages, parallel uploads.
+- Block-wise transfer with CRC32 checks (per block and per file), zip compression for large control messages (file data is sent raw), parallel uploads, heartbeat in both directions.
 - Conflict handling (files stored aside, resolved by an admin in the web UI), target locking, cancel and admin kill.
 - Admin settings in the web UI: excludes, date folder levels, parallelism, timeouts, mirror guard, logging, timezone, self-backup.
 - Self-backup of server settings and a MySQL dump (last 7 kept).
@@ -77,6 +77,7 @@ or switch off "Dry run by default" in Settings. Details: [docs/server-admin.md](
 |---|---|---|
 | `common` | Protocol, framing, compression, path and date logic, client runners | [common/README.md](common/README.md) |
 | `server` | Spring Boot server: TCP service, REST API, web UI, MySQL | [server/README.md](server/README.md) |
+| `dotnet-client` | Windows tray client (.NET, WinForms), same protocol, unit tests | [dotnet-client/README.md](dotnet-client/README.md) |
 | `desktop-client` | Headless Java service with local web UI, scheduler, autostart packaging | [desktop-client/README.md](desktop-client/README.md) |
 | `android-client` | Android app (WorkManager, foreground service) | [android-client/README.md](android-client/README.md) |
 

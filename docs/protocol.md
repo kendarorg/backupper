@@ -11,7 +11,7 @@ frame  = int32 bodyLength  encrypt( byte compressionId, byte messageType, payloa
 ```
 
 - Big endian. Strings are `int32 length` + UTF-8 bytes (length -1 = null, used for a missing `sourcePath`). Booleans are one byte. `bytes` are `int32 length` + data.
-- The payload is compressed when larger than 10 KB and the result is smaller. `compressionId` 0 = none, 1 = zip.
+- The payload is compressed when larger than 10 KB and the result is smaller. `compressionId` 0 = none, 1 = zip (zlib stream). FileBlock messages are never compressed.
   The receiver accepts any registered id.
 - `encrypt` is the pluggable `Encryption` (default `PlainEncryption`, identity). The server announces the method in `Settings`
   (`plain` today).
@@ -57,7 +57,9 @@ CANCELLED 3. Inventory and plan lists are chunked with `Protocol.CHUNK_ITEMS` (2
 
 ## Connections
 
-- **Control connection**: Hello exchange, login, settings, target selection and lock, inventory, plan, cancel, finish, pings.
+- **Control connection**: Hello exchange, login, settings, target selection and lock, inventory, plan, cancel, finish, pings. The server reads this connection on a dedicated thread: every message resets the session inactivity timer and Ping is answered with Pong immediately, even during a long server-side operation. Clients ping every 30 s and treat the server as dead after about 3 minutes without any message.
+- **Plan**: the server collects all PlanChunks, applies the deletion guard once on the last chunk and sends exactly one PlanAck. Mirror deletions are executed when Finish arrives with no failures.
+- **Mirror targets** belong to one device (bound on the first live mirror backup; an admin can clear it). **Date Ordered** inventories only contain the session device's files plus files found by the index scan; a name taken by another device's file is stored with a ` (device)` suffix.
   It owns the session, the target lock and the inactivity timeout (`inactivityTimeoutSec` from the settings; any activity on
   any connection resets it). Before login the server allows 60 seconds.
 - **Worker connections**: up to `min(server parallelism, client parallelism)`. Each opens with Hello, then

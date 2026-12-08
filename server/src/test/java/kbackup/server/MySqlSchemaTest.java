@@ -2,22 +2,33 @@ package kbackup.server;
 
 import kbackup.server.service.InventoryStore;
 import kbackup.server.service.UserService;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Runs against a real MySQL; skipped when no Docker is available. */
-@Testcontainers(disabledWithoutDocker = true)
 class MySqlSchemaTest {
-    @Container
-    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4").withUsername("root").withPassword("root").withCommand("--character-set-server=utf8mb4");
+    static MySQLContainer<?> MYSQL;
+
+    /** Skipped (not failed) when Docker is missing or the container cannot start. */
+    @BeforeAll
+    static void startMysql() {
+        try {
+            MYSQL = new MySQLContainer<>("mysql:8.4").withUsername("root").withPassword("root").withCommand("--character-set-server=utf8mb4");
+            MYSQL.start();
+        } catch (Throwable e) {
+            MYSQL = null;
+            Assumptions.abort("MySQL container not available: " + e.getMessage());
+        }
+    }
+
+    @AfterAll
+    static void stopMysql() { if (MYSQL != null) MYSQL.stop(); }
 
     @Test
     void schemaIsIdempotentAndStoresInventory() throws Exception {

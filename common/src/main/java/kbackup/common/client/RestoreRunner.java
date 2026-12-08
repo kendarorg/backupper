@@ -89,7 +89,7 @@ public final class RestoreRunner extends RunBase {
 
         long totalBytes = downloads.stream().mapToLong(d -> d.entry.size()).sum();
         int total = downloads.size();
-        pool = new WorkerPool(cfg, control.token(), par);
+        pool = new WorkerPool(cfg, control.token(), par).compression(st.compression());
         if (cancel.isCancelled()) pool.closeAll();
         pool.run(downloads, (ch, d) -> download(ch, d, total, totalBytes),
                 (d, e) -> {

@@ -50,7 +50,7 @@ public final class MessageChannel implements Closeable {
         byte[] payload = w.toByteArray();
         int compId = Compressors.NONE_ID;
         Compressor c = compressor;
-        if (c != null && payload.length > Protocol.COMPRESSION_THRESHOLD) {
+        if (c != null && !(m instanceof Messages.FileBlock) && payload.length > Protocol.COMPRESSION_THRESHOLD) {
             byte[] z = c.compress(payload);
             if (z.length < payload.length) { payload = z; compId = c.id(); }
         }

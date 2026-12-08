@@ -21,10 +21,10 @@ Pick a type per job:
 
 - **Standard**: copies files keeping the folder structure.
 - **Date Ordered**: the server files them into date folders (year/month/day by default) by photo date (EXIF) or file date.
-  Restore puts them back where they came from.
+  Restore puts them back where they came from. Several phones can use one target: same file names do not collide.
 - **Mirror**: as Standard, and files that are no longer on your device are moved to the server's deleted folder (kept 30 days
   by default). Use it only with targets meant to hold exactly what is on the device. A safety guard stops deletions if your
-  folder is empty or a large share of the files is missing.
+  folder is empty or a large share of the files is missing. Deletions happen only after the whole run succeeded. A Mirror target belongs to the first device that backs up to it.
 
 Overwrites replace the old version on the server; there is no version history. If the server copy is newer and differs in size,
 the new file is stored aside as a conflict for an administrator to resolve.

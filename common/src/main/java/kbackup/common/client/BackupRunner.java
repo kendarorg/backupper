@@ -102,7 +102,7 @@ public final class BackupRunner extends RunBase {
 
         // upload
         long totalBytes = items.stream().mapToLong(UpdateItem::size).sum();
-        pool = new WorkerPool(cfg, control.token(), par);
+        pool = new WorkerPool(cfg, control.token(), par).compression(st.compression());
         if (cancel.isCancelled()) pool.closeAll();
         pool.run(items, (ch, it) -> upload(ch, it, items.size(), totalBytes),
                 (it, e) -> {

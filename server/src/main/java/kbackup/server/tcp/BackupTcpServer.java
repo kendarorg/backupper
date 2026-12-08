@@ -21,7 +21,10 @@ import java.net.Socket;
 import java.nio.file.*;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -137,11 +140,34 @@ public class BackupTcpServer {
         socket.setSoTimeout(Math.max(10, ss.inactivityTimeoutSec()) * 1000);
         log.info(user.username(), device, null, "login");
 
+        // Reader thread: only reads. Every message counts as activity, Ping is answered at once even while the worker loop below is
+        // busy (index scan, big delete). All other messages are queued for the worker loop.
+        AtomicReference<Session> current = new AtomicReference<>();
+        BlockingQueue<Object> inbox = new LinkedBlockingQueue<>();
+        Thread reader = new Thread(() -> {
+            try {
+                while (true) {
+                    Message m = ch.receive();
+                    Session cs = current.get();
+                    if (cs != null) cs.touch();
+                    if (m instanceof Ping) ch.send(new Pong());
+                    else inbox.add(m);
+                }
+            } catch (IOException | RuntimeException e) {
+                inbox.add(e);
+            }
+        }, "tcp-control-reader");
+        reader.setDaemon(true);
+        reader.start();
+
         Session session = null;
         try {
             while (true) {
-                Message m = ch.receive();
-                if (session != null) session.touch();
+                Object o;
+                try { o = inbox.take(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+                if (o instanceof IOException ioe) throw ioe;
+                if (o instanceof RuntimeException re) throw re;
+                Message m = (Message) o;
                 if (m instanceof Ping) {
                     ch.send(new Pong());
                 } else if (m instanceof ListTargets) {
@@ -150,7 +176,7 @@ public class BackupTcpServer {
                     ch.send(new TargetList(l2));
                 } else if (m instanceof SelectTarget st) {
                     if (session != null) { ch.send(new ErrorMessage("PROTOCOL", "target already selected")); continue; }
-                    session = select(socket, ch, user, device, st);
+                    session = select(socket, ch, user, device, st, current);
                 } else if (session == null) {
                     ch.send(new ErrorMessage("PROTOCOL", "select a target first"));
                 } else if (m instanceof InventoryRequest) {
@@ -171,16 +197,19 @@ public class BackupTcpServer {
                 }
             }
         } catch (IOException | RuntimeException e) {
-            if (session != null && !session.killed) {
-                session.endReason = "connection lost: " + e.getMessage();
-                log.warn(user.username(), device, session.target.name(), session.endReason);
+            Session cs = current.get();
+            if (cs != null && !cs.killed) {
+                cs.endReason = "connection lost: " + e.getMessage();
+                log.warn(user.username(), device, cs.target.name(), cs.endReason);
             }
         } finally {
-            if (session != null) endSession(session);
+            Session cs = current.getAndSet(null);
+            if (cs != null) endSession(cs);
+            ch.close();
         }
     }
 
-    private Session select(Socket socket, MessageChannel ch, UserService.User user, String device, SelectTarget st) throws IOException {
+    private Session select(Socket socket, MessageChannel ch, UserService.User user, String device, SelectTarget st, AtomicReference<Session> current) throws IOException {
         Optional<TargetService.Target> ot = targets.find(user.id(), st.targetName());
         if (ot.isEmpty()) { ch.send(new TargetSelected(false, "unknown target '" + st.targetName() + "'", null, false)); return null; }
         TargetService.Target t = ot.get();
@@ -192,8 +221,17 @@ public class BackupTcpServer {
             ch.send(new TargetSelected(false, "target is in use by another session (" + locks.holder(t.id()) + ")", null, false));
             return null;
         }
+        boolean mirrorLive = st.backupType() == BackupType.MIRROR && !s.dryRun;
+        if (mirrorLive && t.boundDevice() != null && !t.boundDevice().equals(device)) {
+            locks.unlock(t.id(), s.id);
+            log.warn(user.username(), device, t.name(), "refused: mirror target belongs to device " + t.boundDevice());
+            ch.send(new TargetSelected(false, "target is mirrored by device " + t.boundDevice(), null, false));
+            return null;
+        }
         sessions.register(s);
+        current.set(s); // from now on every message of the control connection resets the inactivity timer
         try {
+            if (mirrorLive && st.mode() == SessionMode.BACKUP && t.boundDevice() == null) targets.bindDevice(t.id(), device);
             socket.setSoTimeout(0); // the session watchdog takes over
             if (!s.dryRun) { // dry run never touches the target folder (not even .kbackup)
                 targets.ensureDirs(t);
@@ -206,6 +244,7 @@ public class BackupTcpServer {
         } catch (Exception e) {
             log.error(user.username(), device, t.name(), "cannot start session: " + e);
             s.runRecorded = true;
+            current.set(null);
             sessions.unregister(s);
             ch.send(new TargetSelected(false, "cannot prepare target: " + e.getMessage(), null, false));
             return null;
@@ -219,7 +258,10 @@ public class BackupTcpServer {
         long after = 0;
         int total = 0;
         while (true) {
-            List<InventoryStore.FileRec> page = files.page(s.target.id(), after, Protocol.CHUNK_ITEMS);
+            // Date Ordered backup: only this device's files (plus files without device, found by the scan)
+            List<InventoryStore.FileRec> page = s.type == BackupType.DATE_ORDERED && s.mode == SessionMode.BACKUP
+                    ? files.pageForDevice(s.target.id(), s.device, after, Protocol.CHUNK_ITEMS)
+                    : files.page(s.target.id(), after, Protocol.CHUNK_ITEMS);
             List<FileEntry> entries = new ArrayList<>(page.size());
             for (InventoryStore.FileRec r : page) { entries.add(r.toEntry()); after = r.id(); }
             total += page.size();
@@ -230,25 +272,16 @@ public class BackupTcpServer {
         s.inventorySize = total;
     }
 
+    /**
+     * Collects the plan from all chunks. Nothing happens until the last chunk: then the deletion guard runs once on the total and
+     * exactly one PlanAck is sent. Deletions are executed later, on Finish, when the run had no failures.
+     */
     private void handlePlan(MessageChannel ch, Session s, PlanChunk p) throws IOException {
         if (s.mode != SessionMode.BACKUP) { ch.send(new ErrorMessage("PROTOCOL", "plan only in backup sessions")); return; }
-        if (!p.deletions().isEmpty()) {
-            if (s.type != BackupType.MIRROR) {
-                s.plan.clear();
-                ch.send(new PlanAck(false, "deletions are only allowed for mirror backups"));
-                return;
-            }
-            if (s.guardTotal < 0) s.guardTotal = files.count(s.target.id());
-            if (!p.forceDeletions()) {
-                SessionSettings ss = settings.sessionSettings();
-                String reason = DeletionGuard.check(false, s.guardTotal, s.deleted.get() + p.deletions().size(), ss);
-                if (reason != null) {
-                    s.plan.clear();
-                    log.error(s.user.username(), s.device, s.target.name(), "server deletion guard: " + reason);
-                    ch.send(new PlanAck(false, "deletion guard: " + reason));
-                    return;
-                }
-            }
+        if (s.planRefused) return; // PlanAck(false) was already sent
+        if (!p.deletions().isEmpty() && s.type != BackupType.MIRROR) {
+            refusePlan(ch, s, "deletions are only allowed for mirror backups");
+            return;
         }
         for (UpdateItem u : p.items()) {
             String path = PathUtil.validateOrNull(u.path());
@@ -256,9 +289,27 @@ public class BackupTcpServer {
             if (u.action() == Action.SKIP) continue;
             s.plan.put(path, u);
         }
+        s.pendingDeletions.addAll(p.deletions());
         s.planned = s.plan.size();
-        if (!p.deletions().isEmpty()) deleteFiles(s, p.deletions());
-        if (p.last()) ch.send(new PlanAck(true, null));
+        if (!p.last()) return;
+        if (!s.pendingDeletions.isEmpty() && !p.forceDeletions()) {
+            SessionSettings ss = settings.sessionSettings();
+            String reason = DeletionGuard.check(false, files.count(s.target.id()), s.pendingDeletions.size(), ss);
+            if (reason != null) {
+                log.error(s.user.username(), s.device, s.target.name(), "server deletion guard: " + reason);
+                refusePlan(ch, s, "deletion guard: " + reason);
+                return;
+            }
+        }
+        ch.send(new PlanAck(true, null));
+    }
+
+    private void refusePlan(MessageChannel ch, Session s, String reason) throws IOException {
+        s.planRefused = true;
+        s.plan.clear();
+        s.pendingDeletions.clear();
+        s.planned = 0;
+        ch.send(new PlanAck(false, reason));
     }
 
     /** Mirror: moves files to .kbackup/deleted/&lt;epoch&gt;/path (purged after the retention period). */
@@ -307,6 +358,12 @@ public class BackupTcpServer {
     }
 
     private void finish(Session s, RunSummary sum) {
+        // Mirror deletions only after every upload succeeded: a run that failed halfway deletes nothing
+        if (!s.pendingDeletions.isEmpty()) {
+            if (sum.failed() == 0 && s.failed.get() == 0 && (sum.outcome() == Outcome.SUCCESS || sum.outcome() == Outcome.PARTIAL)) deleteFiles(s, s.pendingDeletions);
+            else log.warn(s.user.username(), s.device, s.target.name(), "run had failures: " + s.pendingDeletions.size() + " planned deletions not executed");
+            s.pendingDeletions.clear();
+        }
         s.runRecorded = true;
         runs.record(s.user.username(), s.device, s.target.name(), s.target.id(), s.mode.name(), s.type.name(), sum.outcome().name(),
                 sum.startMs(), sum.endMs(), sum.uploaded(), sum.overwritten(), sum.conflicts(), sum.skipped(), sum.deleted(), sum.failed(), sum.bytes(),
@@ -326,7 +383,7 @@ public class BackupTcpServer {
                 Outcome o = s.aborted() ? Outcome.CANCELLED : Outcome.FAILED;
                 String msg = s.endReason == null ? "session ended without summary" : s.endReason;
                 runs.record(s.user.username(), s.device, s.target.name(), s.target.id(), s.mode.name(), s.type.name(), o.name(), s.startMs,
-                        System.currentTimeMillis(), s.uploaded.get(), s.overwritten.get(), s.conflicts.get(), 0, s.deleted.get(), s.failed.get(), s.bytes.get(),
+                        System.currentTimeMillis(), s.uploaded.get(), s.overwritten.get(), s.conflicts.get(), s.skipped.get(), s.deleted.get(), s.failed.get(), s.bytes.get(),
                         s.dryRun ? "DRY RUN (nothing changed); " + msg : msg, s.dryRun ? s.dryLog : null);
                 log.warn(s.user.username(), s.device, s.target.name(), s.mode + " " + o + ": " + msg);
             }
@@ -341,6 +398,7 @@ public class BackupTcpServer {
         Session s = sessions.byToken(w.token());
         if (s == null || s.killed) { ch.send(new WorkerReady(false, "invalid or expired session token")); return; }
         socket.setSoTimeout(0);
+        ch.setCompressor("none".equals(settings.sessionSettings().compression()) ? null : Compressors.ZIP); // file blocks are never compressed
         s.workers.add(ch);
         try {
             s.touch();
@@ -350,7 +408,7 @@ public class BackupTcpServer {
                 s.touch();
                 if (m instanceof FileBegin fb) {
                     if (s.mode != SessionMode.BACKUP) {
-                        FileTransfer.receive(ch, fb, OutputStream.nullOutputStream(), s::aborted, null);
+                        FileTransfer.receive(ch, fb, OutputStream.nullOutputStream(), s::aborted, n -> s.touch());
                         ch.send(new FileResult(false, "uploads not allowed in a restore session"));
                     } else ch.send(s.dryRun ? dryUpload(s, ch, fb) : upload(s, ch, fb));
                 } else if (m instanceof DownloadRequest d) {
@@ -379,6 +437,44 @@ public class BackupTcpServer {
         byte[] head() { return head.toByteArray(); }
     }
 
+    /** Date Ordered with several devices: a destination taken by another device's file gets the device name as suffix, "IMG_1 (phone-b).JPG". */
+    public static String withDeviceSuffix(String dest, String device) {
+        String dev = device.replaceAll("[^A-Za-z0-9._-]", "_");
+        int slash = dest.lastIndexOf('/');
+        int dot = dest.lastIndexOf('.');
+        if (dot <= slash + 1) return dest + " (" + dev + ")";
+        return dest.substring(0, dot) + " (" + dev + ")" + dest.substring(dot);
+    }
+
+    private String chooseDest(Session s, InventoryStore.FileRec matched, String dest) {
+        if (s.type != BackupType.DATE_ORDERED || (matched != null && matched.path().equals(dest))) return dest;
+        InventoryStore.FileRec other = files.find(s.target.id(), dest).orElse(null);
+        if (other != null && other.device() != null && !other.device().equals(s.device)) return withDeviceSuffix(dest, s.device);
+        return dest;
+    }
+
+    private static long crcOf(Path p) throws IOException {
+        java.util.zip.CRC32 c = new java.util.zip.CRC32();
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(p))) {
+            byte[] b = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(b)) > 0) c.update(b, 0, n);
+        }
+        return c.getValue();
+    }
+
+    /**
+     * Safety net (Date Ordered): the destination holds a file found by the index scan (no recorded source path) with the same size
+     * and CRC32 as the upload. Returns that entry, or null.
+     */
+    private InventoryStore.FileRec identicalScanned(Session s, String dest, long size, long crc) throws IOException {
+        InventoryStore.FileRec rec = files.find(s.target.id(), dest).orElse(null);
+        if (rec == null || rec.sourcePath() != null || rec.size() != size) return null;
+        Path p = PathUtil.resolveInside(s.target.dir(), dest);
+        if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) || Files.size(p) != size || crcOf(p) != crc) return null;
+        return rec;
+    }
+
     /**
      * Dry run upload: the data is received and fully verified (block CRCs, size, whole-file CRC) but discarded; only the head
      * (up to 4 MB) is kept in memory for EXIF. Decides what the real run would do (same rules as {@link #place}, read-only)
@@ -388,7 +484,7 @@ public class BackupTcpServer {
         String path = PathUtil.validateOrNull(fb.path());
         UpdateItem item = path == null ? null : s.plan.get(path);
         HeadBuffer buf = new HeadBuffer();
-        FileTransfer.ReceiveResult r = FileTransfer.receive(ch, fb, buf, s::aborted, null);
+        FileTransfer.ReceiveResult r = FileTransfer.receive(ch, fb, buf, s::aborted, n -> s.touch());
         if (item == null) {
             s.failed.incrementAndGet();
             String why = path == null ? "invalid path" : "file not in update plan";
@@ -406,10 +502,11 @@ public class BackupTcpServer {
             String dest = path, detail = null;
             InventoryStore.FileRec matched;
             if (s.type == BackupType.DATE_ORDERED) {
-                matched = files.findBySource(t.id(), path).orElse(null);
+                matched = files.findBySource(t.id(), s.device, path).orElse(null);
                 Long exif = ExifReader.captureMs(buf.head(), path, settings.zone());
                 long ref = DatePaths.referenceDate(exif, created, mod);
                 dest = DatePaths.destination(settings.sessionSettings().dateGrouping(), ref, settings.zone(), path);
+                dest = chooseDest(s, matched, dest);
                 if (exif != null) detail = "date folder from EXIF";
                 else if (ExifReader.isImage(path) && buf.total > DRY_HEAD_MAX)
                     detail = "date folder from file time (image larger than " + (DRY_HEAD_MAX >> 20) + " MB, EXIF not read in dry run; a live run may differ)";
@@ -421,7 +518,14 @@ public class BackupTcpServer {
                 boolean destExists = Files.exists(PathUtil.resolveInside(t.dir(), dest), LinkOption.NOFOLLOW_LINKS);
                 if (s.type == BackupType.DATE_ORDERED) {
                     boolean sameFile = matched != null && matched.path().equals(dest);
-                    if (!sameFile && (destExists || files.find(t.id(), dest).isPresent())) conflict = "a different file with this name exists in the destination date folder";
+                    if (!sameFile && (destExists || files.find(t.id(), dest).isPresent())) {
+                        if (identicalScanned(s, dest, fb.size(), r.crc32()) != null) {
+                            s.skipped.incrementAndGet();
+                            log.file(s.user.username(), s.device, t.name(), "DRY RUN would SKIP " + path + " (identical file already at " + dest + ")");
+                            return new FileResult(true, "dry run: already on the server, would be skipped");
+                        }
+                        conflict = "a different file with this name exists in the destination date folder";
+                    }
                 } else if (matched == null && destExists) conflict = "file exists on the server but was not known";
             }
             if (conflict != null) {
@@ -446,7 +550,7 @@ public class BackupTcpServer {
         String path = PathUtil.validateOrNull(fb.path());
         UpdateItem item = path == null ? null : s.plan.get(path);
         if (item == null) {
-            FileTransfer.receive(ch, fb, OutputStream.nullOutputStream(), s::aborted, null);
+            FileTransfer.receive(ch, fb, OutputStream.nullOutputStream(), s::aborted, n -> s.touch());
             s.failed.incrementAndGet();
             String why = path == null ? "invalid path" : "file not in update plan";
             log.warn(s.user.username(), s.device, s.target.name(), "upload rejected (" + why + "): " + fb.path());
@@ -456,7 +560,7 @@ public class BackupTcpServer {
         try {
             FileTransfer.ReceiveResult r;
             try (OutputStream o = new BufferedOutputStream(Files.newOutputStream(tmp))) {
-                r = FileTransfer.receive(ch, fb, o, s::aborted, null);
+                r = FileTransfer.receive(ch, fb, o, s::aborted, n -> s.touch());
             }
             if (!r.ok()) {
                 s.failed.incrementAndGet();
@@ -466,7 +570,7 @@ public class BackupTcpServer {
             if (s.aborted()) return new FileResult(false, "session aborted");
             try {
                 synchronized (s.finalizeLock) {
-                    return place(s, item, path, tmp, fb);
+                    return place(s, item, path, tmp, fb, r.crc32());
                 }
             } catch (IOException | RuntimeException e) {
                 s.failed.incrementAndGet();
@@ -479,7 +583,7 @@ public class BackupTcpServer {
     }
 
     /** Final placement (plan 9.3 step 9) with conflict decisions (plan 7, 8). */
-    private FileResult place(Session s, UpdateItem item, String path, Path tmp, FileBegin fb) throws IOException {
+    private FileResult place(Session s, UpdateItem item, String path, Path tmp, FileBegin fb, long crc) throws IOException {
         TargetService.Target t = s.target;
         long created = fb.createdMs(), mod = fb.modifiedMs(), size = fb.size();
         ZoneId zone = settings.zone();
@@ -487,11 +591,12 @@ public class BackupTcpServer {
         long ref = mod;
         InventoryStore.FileRec matched = null;
         if (s.type == BackupType.DATE_ORDERED) {
-            matched = files.findBySource(t.id(), path).orElse(null);
+            matched = files.findBySource(t.id(), s.device, path).orElse(null);
             Long exif = ExifReader.captureMs(tmp, path, zone);
             ref = DatePaths.referenceDate(exif, created, mod);
             SessionSettings ss = settings.sessionSettings();
             dest = DatePaths.destination(ss.dateGrouping(), ref, zone, path);
+            dest = chooseDest(s, matched, dest);
         } else {
             dest = path;
             matched = files.find(t.id(), dest).orElse(null);
@@ -507,7 +612,16 @@ public class BackupTcpServer {
             boolean destIndexed = files.find(t.id(), dest).isPresent();
             if (s.type == BackupType.DATE_ORDERED) {
                 boolean sameFile = matched != null && matched.path().equals(dest);
-                if (!sameFile && (destExists || destIndexed)) conflictReason = "a different file with this name exists in the destination date folder";
+                if (!sameFile && (destExists || destIndexed)) {
+                    InventoryStore.FileRec same = identicalScanned(s, dest, size, crc);
+                    if (same != null) { // already there (found by the index scan): record where it came from, drop the upload
+                        files.setSource(same.id(), path, s.device);
+                        s.skipped.incrementAndGet();
+                        log.file(s.user.username(), s.device, t.name(), "SKIPPED " + path + " (identical file already at " + dest + ")");
+                        return new FileResult(true, "already on the server");
+                    }
+                    conflictReason = "a different file with this name exists in the destination date folder";
+                }
             } else if (matched == null && destExists) {
                 conflictReason = "file exists on the server but was not known";
             }
@@ -526,7 +640,7 @@ public class BackupTcpServer {
             Files.move(tmp, destFile, StandardCopyOption.REPLACE_EXISTING);
         }
         ConflictService.applyTimes(destFile, created, mod);
-        files.upsert(t.id(), dest, path, size, created, mod, ref);
+        files.upsert(t.id(), dest, path, size, created, mod, ref, s.device);
         boolean overwrite = matched != null;
         if (matched != null && !matched.path().equals(dest)) { // reference date changed: file moved to the new date folder
             try {
@@ -555,7 +669,7 @@ public class BackupTcpServer {
         if (f == null || !Files.isRegularFile(f)) { ch.send(new ErrorMessage("NOT_FOUND", p)); s.failed.incrementAndGet(); return; }
         long size = Files.size(f);
         try (InputStream in = new BufferedInputStream(Files.newInputStream(f))) {
-            FileTransfer.send(ch, p, size, rec.get().createdMs(), rec.get().modifiedMs(), in, s::aborted, s.bytes::addAndGet);
+            FileTransfer.send(ch, p, size, rec.get().createdMs(), rec.get().modifiedMs(), in, s::aborted, n -> { s.touch(); s.bytes.addAndGet(n); });
         } catch (IOException e) {
             s.failed.incrementAndGet();
             throw e;

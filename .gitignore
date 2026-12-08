@@ -24,3 +24,7 @@ local.properties
 .DS_Store
 Thumbs.db
 *.log
+
+# .NET client
+dotnet-client/**/bin/
+dotnet-client/**/obj/

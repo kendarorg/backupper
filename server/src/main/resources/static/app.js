@@ -154,6 +154,10 @@ createApp({
       if (mode === 'LIVE' && !confirm('Switch target "' + t.name + '" LIVE?\n\nBackups to this target will really store, overwrite and (mirror) move files. Only do this after checking the planned actions of a dry run.')) return;
       await this.call(async () => { await api('PUT', `/api/admin/targets/${t.id}/dryrun`, { mode, confirmLive: mode === 'LIVE' }); this.info = 'Target "' + t.name + '" is now ' + mode + '.'; await this.refresh(); });
     },
+    async unbind(t) {
+      if (!confirm('Clear the device binding of mirror target "' + t.name + '" (' + t.boundDevice + ')? The next device that runs a live mirror backup becomes the owner.')) return;
+      await this.call(async () => { await api('POST', `/api/admin/targets/${t.id}/unbind`, {}); this.info = 'Binding cleared.'; await this.refresh(); });
+    },
     async scan(t) { await this.call(async () => { await api('POST', `/api/admin/targets/${t.id}/scan`, {}); this.info = 'Index scan started.'; await this.refresh(); }); },
     async delTarget(t) { if (confirm('Remove target ' + t.name + ' (files on disk are kept)?')) await this.call(async () => { await api('DELETE', `/api/admin/targets/${t.id}`); await this.refresh(); }); },
     async resolve(c, resolution) { await this.call(async () => { const r = await api('POST', `/api/admin/conflicts/${c.id}/resolve`, { resolution }); this.info = r.result; await this.refresh(); }); },

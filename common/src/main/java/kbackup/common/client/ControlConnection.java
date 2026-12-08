@@ -28,14 +28,22 @@ public final class ControlConnection implements Closeable {
     private volatile byte[] token;
     private volatile boolean dryRun;
     private volatile IOException readerFailure;
+    private volatile long lastReceivedMs = System.currentTimeMillis();
 
-    private ControlConnection(MessageChannel ch, int pingMs) {
+    private ControlConnection(MessageChannel ch, int pingMs, int deadMs) {
         this.ch = ch;
         Thread t = new Thread(this::readLoop, "kbackup-control-reader");
         t.setDaemon(true);
         t.start();
         pinger = Executors.newSingleThreadScheduledExecutor(r -> { Thread th = new Thread(r, "kbackup-pinger"); th.setDaemon(true); return th; });
-        pinger.scheduleWithFixedDelay(() -> { try { ch.send(new Ping()); } catch (IOException ignored) { } }, pingMs, pingMs, TimeUnit.MILLISECONDS);
+        pinger.scheduleWithFixedDelay(() -> {
+            if (System.currentTimeMillis() - lastReceivedMs > deadMs) {
+                readerFailure = new IOException("server silent for " + deadMs / 1000 + "s, assuming it is dead");
+                ch.close(); // the reader fails and wakes up whoever waits for a message
+                return;
+            }
+            try { ch.send(new Ping()); } catch (IOException ignored) { }
+        }, pingMs, pingMs, TimeUnit.MILLISECONDS);
     }
 
     /** Opens a socket, exchanges Hello. Used for control and worker connections. */
@@ -66,7 +74,7 @@ public final class ControlConnection implements Closeable {
             if (!r.ok()) throw new ProtocolException("login failed: " + r.message());
             Settings s = ch.expect(Settings.class);
             ch.setCompressor(Compressors.byName(s.settings().compression()));
-            ControlConnection c = new ControlConnection(ch, cfg.pingIntervalMs);
+            ControlConnection c = new ControlConnection(ch, cfg.pingIntervalMs, cfg.serverDeadMs);
             c.settings = s.settings();
             return c;
         } catch (IOException | RuntimeException e) {
@@ -79,11 +87,12 @@ public final class ControlConnection implements Closeable {
         try {
             while (true) {
                 Message m = ch.receive();
+                lastReceivedMs = System.currentTimeMillis();
                 if (m instanceof Pong) continue;
                 queue.add(m);
             }
         } catch (IOException e) {
-            readerFailure = e;
+            if (readerFailure == null) readerFailure = e;
             queue.add(EOF);
         }
     }

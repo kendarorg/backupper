@@ -22,7 +22,9 @@ public final class ClientConfig {
     /** Read timeout on worker connections. */
     public int workerReadTimeoutMs = 5 * 60_000;
     /** Interval for keep-alive pings on the control connection. */
-    public int pingIntervalMs = 60_000;
+    public int pingIntervalMs = 30_000;
+    /** The server is considered dead when no message of any kind arrived on the control connection for this long. */
+    public int serverDeadMs = 3 * 60_000;
 
     public ClientConfig server(String host, int port) { this.host = host; this.port = port; return this; }
     public ClientConfig credentials(String user, String password, String deviceId) {

@@ -9,5 +9,6 @@ Autostart (pass the launcher of the app image or installed app):
   Linux   : linux/install-autostart.sh <launcher>            (systemd --user unit)
   Windows : windows/install-autostart.ps1 -Launcher <exe>    (scheduled task at logon) or windows/install-startup-folder.cmd <exe>
   macOS   : macos/install-autostart.sh <launcher>            (launchd LaunchAgent)
+Uninstall autostart: linux/uninstall.sh [--purge] ; windows/uninstall.ps1 [-Purge] (--purge/-Purge also deletes the data dir)
 Data dir: Linux ~/.config/kbackup, Windows %APPDATA%\KBackup, macOS ~/Library/Application Support/KBackup (config.json, logs/, trash/).
 See also: ../../docs/user-guide.md (using the client), ../README.md (module overview).

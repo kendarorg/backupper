@@ -90,7 +90,8 @@
       <table>
         <tr><th>Owner</th><th>Name</th><th>Folder</th><th>Type</th><th>Mode</th><th>Files</th><th>Index</th><th>Conflicts</th><th></th></tr>
         <tr v-for="t in targets" :key="t.id">
-          <td>{{ t.owner }}</td><td>{{ t.name }}<br><small>{{ t.description }}</small></td><td>{{ t.path }}</td><td>{{ t.typeHint === 'DATE_ORDERED' ? 'Date Ordered' : (t.typeHint || '-') }}</td>
+          <td>{{ t.owner }}</td><td>{{ t.name }}<br><small>{{ t.description }}</small></td><td>{{ t.path }}</td><td>{{ t.typeHint === 'DATE_ORDERED' ? 'Date Ordered' : (t.typeHint || '-') }}
+            <template v-if="t.boundDevice"><br><small>mirrored by {{ t.boundDevice }}</small> <button @click="unbind(t)">Clear</button></template></td>
           <td><span v-if="t.dryRun" class="badge-dry">DRY RUN</span><span v-else class="badge-live">LIVE</span><br><small>override: {{ t.dryRunMode }}</small><br>
             <select :value="t.dryRunMode" @change="setDry(t, $event.target.value); $event.target.value = t.dryRunMode">
               <option value="INHERIT">inherit server default</option><option value="DRY_RUN">force dry run</option><option value="LIVE">live (confirm)</option></select></td>

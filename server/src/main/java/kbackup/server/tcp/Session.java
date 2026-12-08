@@ -34,10 +34,14 @@ public class Session {
     public final Set<MessageChannel> workers = ConcurrentHashMap.newKeySet();
     public final Map<String, UpdateItem> plan = new ConcurrentHashMap<>();
     public final AtomicInteger uploaded = new AtomicInteger(), overwritten = new AtomicInteger(), conflicts = new AtomicInteger(),
-            deleted = new AtomicInteger(), failed = new AtomicInteger(), tmpCounter = new AtomicInteger();
+            deleted = new AtomicInteger(), skipped = new AtomicInteger(), failed = new AtomicInteger(), tmpCounter = new AtomicInteger();
     public final AtomicLong bytes = new AtomicLong();
     public final Object finalizeLock = new Object();
     public volatile int planned;
+    /** Mirror deletions collected from all plan chunks; executed on Finish when the run had no failures. */
+    public final java.util.List<String> pendingDeletions = new java.util.ArrayList<>();
+    /** The plan was refused: further plan chunks are ignored (exactly one PlanAck is sent). */
+    public volatile boolean planRefused;
     /** Files on the target when the first plan chunk arrived (basis of the server-side deletion guard); -1 = not yet set. */
     public volatile int guardTotal = -1;
     public volatile int inventorySize;

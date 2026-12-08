@@ -90,6 +90,7 @@ public class AdminController {
         m.put("files", files.count(t.id()));
         m.put("conflicts", cc.getOrDefault(t.id(), 0));
         m.put("lockedBy", locks.holder(t.id()));
+        m.put("boundDevice", t.boundDevice());
         m.put("dryRunMode", t.mode());
         m.put("dryRun", targets.isDryRun(t));
         m.put("scan", index.status(t.id()));
@@ -138,6 +139,14 @@ public class AdminController {
         TargetService.Target n = targets.get(id);
         log.warn(null, null, t.name(), "dry run mode set to " + n.mode() + " (effective: " + (targets.isDryRun(n) ? "DRY RUN" : "LIVE") + ")");
         return Map.of("ok", true, "dryRunMode", n.mode(), "dryRun", targets.isDryRun(n));
+    }
+
+    @PostMapping("/targets/{id}/unbind")
+    public Map<String, Object> unbindDevice(@PathVariable long id) {
+        TargetService.Target t = targets.get(id);
+        targets.clearBinding(id);
+        log.warn(null, null, t.name(), "mirror device binding cleared (was " + t.boundDevice() + ")");
+        return Map.of("ok", true);
     }
 
     @DeleteMapping("/targets/{id}")

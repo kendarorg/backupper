@@ -68,14 +68,15 @@ class DesktopTest {
         write(src.resolve("a.txt"), "hello", t0);
         write(src.resolve("sub/b.txt"), "world", t0);
         write(src.resolve("skip.tmp"), "x", t0);
-        Files.createSymbolicLink(src.resolve("link.txt"), src.resolve("a.txt"));
+        boolean linked = true; // creating symlinks needs a privilege on Windows; without it only the symlink check is skipped
+        try { Files.createSymbolicLink(src.resolve("link.txt"), src.resolve("a.txt")); } catch (IOException | UnsupportedOperationException e) { linked = false; }
         JobConfig j = job(src, BackupType.STANDARD);
         RunManager.Run r = finish(runs.startBackup(j, false));
         assertEquals("SUCCESS", r.outcome, r.message);
         assertEquals(Set.of("a.txt", "sub/b.txt"), server.files.keySet());
         assertEquals("hello", new String(server.files.get("a.txt").data()));
         assertEquals(t0, server.files.get("a.txt").modified());
-        assertTrue(log.recent(100, j.id, null).stream().anyMatch(e -> e.get("message").toString().contains("Skipping symlink")));
+        if (linked) assertTrue(log.recent(100, j.id, null).stream().anyMatch(e -> e.get("message").toString().contains("Skipping symlink")));
         assertEquals("SUCCESS", j.lastOutcome);
         assertTrue(Files.exists(tmp.resolve("data/config.json")));
         assertEquals(1, server.summaries.size());

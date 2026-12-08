@@ -16,7 +16,7 @@ import java.util.stream.Stream;
 /** Backup locations (targets): per-user folders under the storage root (plan 4). */
 @Service
 public class TargetService {
-    public record Target(long id, long userId, String name, String path, String description, String typeHint, boolean indexed, long indexedMs, String dryRunMode) {
+    public record Target(long id, long userId, String name, String path, String description, String typeHint, boolean indexed, long indexedMs, String dryRunMode, String boundDevice) {
         /** Stored override: null = inherit the server default, "DRY_RUN" = always dry run, "LIVE" = real writes. */
         public String mode() { return dryRunMode == null ? "INHERIT" : dryRunMode; }
         public Path dir() { return Paths.get(path); }
@@ -27,7 +27,7 @@ public class TargetService {
     }
 
     private static final RowMapper<Target> MAP = (rs, i) -> new Target(rs.getLong("id"), rs.getLong("user_id"), rs.getString("name"),
-            rs.getString("path"), rs.getString("description"), rs.getString("type_hint"), rs.getBoolean("indexed"), rs.getLong("indexed_ms"), rs.getString("dry_mode"));
+            rs.getString("path"), rs.getString("description"), rs.getString("type_hint"), rs.getBoolean("indexed"), rs.getLong("indexed_ms"), rs.getString("dry_mode"), rs.getString("bound_device"));
 
     private static final String SEL = "SELECT t.*, d.mode AS dry_mode FROM targets t LEFT JOIN target_dry d ON d.target_id = t.id";
     private final JdbcTemplate jdbc;
@@ -41,6 +41,7 @@ public class TargetService {
         this.props = props;
         this.files = files;
         this.conflicts = conflicts;
+        Migrations.ensureColumn(jdbc, "targets", "bound_device", "VARCHAR(100) NULL");
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -60,6 +61,11 @@ public class TargetService {
         jdbc.update("DELETE FROM target_dry WHERE target_id = ?", id);
         if (!"INHERIT".equals(mode)) jdbc.update("INSERT INTO target_dry (target_id, mode) VALUES (?, ?)", id, mode);
     }
+
+    /** Mirror targets belong to one device: bound on the first live mirror backup. */
+    public void bindDevice(long id, String device) { jdbc.update("UPDATE targets SET bound_device = ? WHERE id = ?", device, id); }
+
+    public void clearBinding(long id) { get(id); jdbc.update("UPDATE targets SET bound_device = NULL WHERE id = ?", id); }
 
     public Path storageRoot() { return Paths.get(props.getStorageRoot()).toAbsolutePath().normalize(); }
 

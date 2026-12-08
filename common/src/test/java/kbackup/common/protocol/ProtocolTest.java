@@ -60,11 +60,17 @@ class ProtocolTest {
         byte[] data = new byte[50_000]; // zeros compress very well
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         new MessageChannel(new ByteArrayInputStream(new byte[0]), bos, () -> {}).send(new FileBlock(0, 1, data));
-        assertTrue(bos.size() < 1000, "frame size " + bos.size());
+        assertTrue(bos.size() > 50_000, "file blocks are never compressed, frame size " + bos.size());
+        assertEquals(0, bos.toByteArray()[4]);
+        bos.reset();
+        java.util.List<kbackup.common.model.FileEntry> entries = new java.util.ArrayList<>();
+        for (int i = 0; i < 500; i++) entries.add(new kbackup.common.model.FileEntry("some/folder/file-" + i + ".txt", null, 10, 1, 2));
+        new MessageChannel(new ByteArrayInputStream(new byte[0]), bos, () -> {}).send(new InventoryChunk(entries, true));
+        assertTrue(bos.size() < 5000, "frame size " + bos.size());
         byte[] frame = bos.toByteArray();
         assertEquals(Compressors.ZIP.id(), frame[4]);
-        FileBlock back = (FileBlock) new MessageChannel(new ByteArrayInputStream(frame), new ByteArrayOutputStream(), () -> {}).receive();
-        assertArrayEquals(data, back.data());
+        InventoryChunk back = (InventoryChunk) new MessageChannel(new ByteArrayInputStream(frame), new ByteArrayOutputStream(), () -> {}).receive();
+        assertEquals(entries, back.entries());
 
         // small message: not compressed
         bos.reset();

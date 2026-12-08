@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS targets (
   type_hint VARCHAR(20) NULL,
   indexed BOOLEAN NOT NULL DEFAULT FALSE,
   indexed_ms BIGINT NOT NULL DEFAULT 0,
+  bound_device VARCHAR(100) NULL,
   CONSTRAINT uk_targets_name UNIQUE (user_id, name),
   CONSTRAINT uk_targets_path UNIQUE (path)
 );
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS files (
   created_ms BIGINT NOT NULL,
   modified_ms BIGINT NOT NULL,
   ref_ms BIGINT NOT NULL,
+  device VARCHAR(100) NULL,
   CONSTRAINT uk_files_path UNIQUE (target_id, path_hash),
   KEY idx_files_source (target_id, source_hash)
 );

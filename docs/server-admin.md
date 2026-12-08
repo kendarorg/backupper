@@ -98,10 +98,18 @@ Creating a target creates the folder and `.kbackup/{tmp,conflicts,deleted}` and 
 
 - Existing data in the folder is indexed into MySQL (size, times, relative path). Re-run via "Re-run index scan".
   Index scans read only and also run for dry-run targets.
-- Date Ordered targets with existing data: those files have no recorded source path and are never matched; restore returns
-  them at their current relative path.
+- Date Ordered targets with existing data: the first scan records each file's source path as its path minus the leading
+  date folders (e.g. `2026/11/05/DCIM/IMG_1.jpg` is recorded as `DCIM/IMG_1.jpg`), so clients see these files as already
+  present and do not upload them again. If an upload still lands on an existing file without a source path and size and
+  CRC32 are equal, the upload is dropped and counted as skipped, not as a conflict.
+- Date Ordered with several devices: each file remembers its device. A client only sees its own files (plus scanned ones).
+  If another device's file already has the destination name, the new file is stored as `IMG_0001 (device).JPG`.
 - Mirror on a non-empty target: everything that is not on the source is moved to `.kbackup/deleted`. The UI warns when the
   intended type is Mirror.
+- A Mirror target belongs to one device: the first live Mirror backup binds it (shown in Targets). Mirror backups and
+  restores from another device are refused ("target is mirrored by device X"). Use "Clear" after replacing a PC.
+  Dry runs neither bind nor are refused. Standard and Date Ordered targets stay shared.
+- Existing databases are upgraded automatically (new columns `targets.bound_device`, `files.device`).
 - Removing a target deletes the record and index, not the files.
 - A target can be used by one session at a time (backup or restore); other targets run in parallel.
 
@@ -119,7 +127,7 @@ Admin > Settings. Stored in MySQL and applied immediately; clients receive them 
 | Exclude patterns | none | One per line. `regex:<re>` (whole-path match); wildcard without `/` matches a name or any directory segment; with `/` matches the whole relative path; `*` no slash, `**` any, `?` one char; case-sensitive. Excluded files are also removed by Mirror |
 | Dry run by default | on | See [Dry run workflow](#dry-run-workflow) |
 | Parallelism limit | 4 | 1..32; clients use the lower of this and their own value |
-| Inactivity timeout | 15 min | Minimum 10 seconds. Ends the session and releases the lock |
+| Inactivity timeout | 15 min | Minimum 10 seconds. Any message on the control connection (clients ping every 30 s, even during long server work) or file block resets it; it only fires when the client is gone. Ends the session and releases the lock |
 | `.kbackup/deleted` retention | 30 days | Purged hourly; skipped for dry-run targets and busy targets |
 | Mirror guard: percent / min files | 30 / 50 | Deletion step is aborted when deletions exceed both |
 | Log level | INFO | ERROR, WARN, INFO, DEBUG |
@@ -209,5 +217,6 @@ update check in the clients).
 | Date folders use the wrong day | Set the Timezone setting; check the file's EXIF date |
 | Target creation fails | Folder must be below `/storage`, must not overlap another target and must be writable |
 | Self-backup failed | Check the result on the Self-backup page and the log; the mysqldump command needs to reach MySQL with the datasource credentials |
-| Mirror did not delete | The deletion guard aborted it; see the run message. Override per job on the client |
+| Mirror did not delete | The deletion guard aborted it, a folder could not be read (.NET client), or the run had failures: deletions are only executed when the run finishes without failures. See the run message. Override per job on the client |
+| Client: "target is mirrored by device X" | Mirror targets belong to one device; clear the binding in Targets if the PC was replaced |
 | Server does not start | MySQL must be healthy first (compose waits for the healthcheck); check `docker compose logs server` |

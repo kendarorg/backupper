@@ -89,7 +89,7 @@ public class ConflictService {
                 Files.createDirectories(dest.getParent());
                 Files.move(stored, dest, StandardCopyOption.REPLACE_EXISTING);
                 applyTimes(dest, c.createdMs(), c.modifiedMs());
-                files.upsert(t.id(), c.existingPath(), c.sourcePath(), c.size(), c.createdMs(), c.modifiedMs(), c.refMs());
+                files.upsert(t.id(), c.existingPath(), c.sourcePath(), c.size(), c.createdMs(), c.modifiedMs(), c.refMs(), c.device());
                 result = "replaced " + c.existingPath();
                 break;
             }
@@ -99,7 +99,7 @@ public class ConflictService {
                 Files.createDirectories(dest.getParent());
                 Files.move(stored, dest, StandardCopyOption.REPLACE_EXISTING);
                 applyTimes(dest, c.createdMs(), c.modifiedMs());
-                files.upsert(t.id(), alt, null, c.size(), c.createdMs(), c.modifiedMs(), c.refMs());
+                files.upsert(t.id(), alt, null, c.size(), c.createdMs(), c.modifiedMs(), c.refMs(), c.device());
                 result = "stored as " + alt;
                 break;
             }

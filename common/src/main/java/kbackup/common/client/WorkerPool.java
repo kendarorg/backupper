@@ -26,6 +26,10 @@ public final class WorkerPool {
     private final int workers;
     private final Set<MessageChannel> open = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    private volatile kbackup.common.compress.Compressor compressor = kbackup.common.compress.Compressors.ZIP;
+
+    /** Compression for control-type messages on worker connections ("none" disables); file blocks are never compressed. */
+    public WorkerPool compression(String name) { this.compressor = kbackup.common.compress.Compressors.byName(name); return this; }
 
     public WorkerPool(ClientConfig cfg, byte[] token, int workers) {
         this.cfg = cfg;
@@ -35,6 +39,7 @@ public final class WorkerPool {
 
     private MessageChannel openWorker() throws IOException {
         MessageChannel ch = ControlConnection.connect(cfg, cfg.workerReadTimeoutMs);
+        ch.setCompressor(compressor);
         try {
             ch.send(new WorkerHello(token));
             WorkerReady r = ch.expect(WorkerReady.class);
