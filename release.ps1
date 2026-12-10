@@ -70,6 +70,8 @@ services:
 
     if ($Skip -notcontains 'android') {
         Write-Host '== android'
+        $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+        if (-not ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) -and (Test-Path $sdk)) { $env:ANDROID_HOME = $sdk }
         if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
             $d = Join-Path $rel 'android'; Reset-Dir $d
             Run $gradlew @('--no-daemon', ':android-client:assembleRelease')
