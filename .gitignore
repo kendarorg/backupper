@@ -28,3 +28,4 @@ Thumbs.db
 # .NET client
 dotnet-client/**/bin/
 dotnet-client/**/obj/
+/release/
